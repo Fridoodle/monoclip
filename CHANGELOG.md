@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
 
 - **Copy**: the export window and the tray menu (**Copy clip**) put an MP4 of at most 20 MB on the clipboard, ready to paste into Discord. Larger clips are compressed. The export window's buttons are now Save, Copy, Share; Esc or the close button cancels.
 
