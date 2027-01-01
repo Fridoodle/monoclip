@@ -32,6 +32,8 @@
     <Compile Include="../../src/MonoClip.Windows/UI/TrimBar.cs" Link="TrimBar.cs" />
     <Compile Include="../../src/MonoClip.Windows/UI/ClipPlayer.cs" Link="ClipPlayer.cs" />
     <Compile Include="../../src/MonoClip.Windows/Share/ClipTrim.cs" Link="ClipTrim.cs" />
+    <Compile Include="../../src/MonoClip.Windows/Share/ClipCopy.cs" Link="ClipCopy.cs" />
+    <Compile Include="../../src/MonoClip.Windows/Share/ClipEmbedCopy.cs" Link="ClipEmbedCopy.cs" />
     <Compile Include="../../src/MonoClip.Windows/Share/Mf.cs" Link="Mf.cs" />
     <Compile Include="../../src/MonoClip.Windows/Capture/Screenshot.cs" Link="Screenshot.cs" />
     <Compile Include="../../src/MonoClip.Windows/Capture/ForegroundTracker.cs" Link="ForegroundTracker.cs" />

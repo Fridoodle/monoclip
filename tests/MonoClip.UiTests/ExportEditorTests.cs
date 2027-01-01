@@ -63,6 +63,9 @@ internal static class ExportEditorTests
         Equal(DialogResult.OK, form.DialogResult);
         Equal(form.CurrentEdit, form.Edit);
         Equal<string?>(null, form.SavePath);
+        Equal(false, form.CopyRequested);
+        int Left(string name) => Field<Button>(form, name).Left;
+        if (Left("save") >= Left("copy") || Left("copy") >= Left("share")) throw new Exception("actions are not Save, Copy, Share");
 
         // Without a separate microphone track there is a single audio switch.
         facts["c.mp4"] = new(TimeSpan.FromSeconds(5), ["Desktop", "Playback mix"], [2u, 1u]);
