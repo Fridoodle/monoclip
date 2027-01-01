@@ -21,6 +21,9 @@ public sealed class TrayAppContext : ApplicationContext
     int spinnerFrame; string? errorText; DateTime errorUntil;
     // Replaceable so tests never touch the real clipboard.
     public Action<string> CopyText { get; set; } = text => Clipboard.SetText(text);
+    // Puts a file on the clipboard, as Explorer's Copy does. Replaceable like CopyText.
+    internal Action<string> CopyFile { get; set; } = path => Clipboard.SetFileDropList([path]);
+    bool copying;
     // Replaceable so tests never copy the real screen.
     internal Func<(Bitmap Image, string App)> CaptureScreen { get; set; }
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
@@ -34,7 +37,7 @@ public sealed class TrayAppContext : ApplicationContext
         ToolStripMenuItem Item(string text, Action click) { var item = new ToolStripMenuItem(text, null, (_, _) => click()); menu.Items.Add(item); return item; }
         toggleItem = Item("Start buffer", () => Run(Toggle)); saveItem = Item("Save clip", () => Run(engine.SaveClip));
         shareItem = Item($"Quick share last clip ({settings.ShareMinutes} min)", ToggleShare); shareItem.Visible = sharer != null;
-        Item("Export clip", EditLastClip); copyLinkItem = Item("Copy link", () => Run(CopyShareLink)); copyLinkItem.Visible = false;
+        Item("Export clip", EditLastClip); Item("Copy clip", CopyLastClip); copyLinkItem = Item("Copy link", () => Run(CopyShareLink)); copyLinkItem.Visible = false;
         menu.Opening += (_, _) => UpdateShareItems();
         menu.Items.Add(new ToolStripSeparator()); Item("Settings", () => ShowSettingsAt(Cursor.Position)); Item("Open folder", () => Run(() => WindowsIntegration.OpenLatest(this.settings, lastClip)));
         menu.Items.Add(new ToolStripSeparator()); Item("Exit", ExitThread);
@@ -138,6 +141,20 @@ public sealed class TrayAppContext : ApplicationContext
     string? LastClip => lastClip != null && File.Exists(lastClip) ? lastClip : ClipLibrary.LatestClip(settings.ClipsDirectory);
     // "Export clip" opens the editor with the last clip; without one it opens empty, ready to choose a clip.
     void EditLastClip() => Export(LastClip);
+    void CopyLastClip() { if (LastClip is { } clip) _ = CopyClip(clip); else Fail("No clip saved yet."); }
+    // Copies an MP4 of at most 20 MB to the clipboard. Compressing takes a while: the sound says when it can be pasted.
+    async Task CopyClip(string clip, ClipEdit? edit = null)
+    {
+        if (copying) return;
+        copying = true; form?.Feedback("Preparing copy…"); SetTooltip("MonoClip · Preparing copy…");
+        try
+        {
+            var file = await Task.Run(() => ClipCopy.Create(clip, edit));
+            CopyFile(file); Cue(Sound.Link); form?.Feedback("Clip copied. Paste it into Discord.");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { Fail("Copy failed: " + e.Message); }
+        finally { copying = false; UpdateTray(); WindowsIntegration.TrimMemory(); }
+    }
     // A file the user picked or dropped on the settings window. An open editor takes it as it is (and says itself what is
     // wrong with it); otherwise only a file that can be shared opens the editor.
     internal void ExportFile(string file)
@@ -146,12 +163,12 @@ public sealed class TrayAppContext : ApplicationContext
         Export(file);
     }
     // What the export editor decided: the edit, a file to save it to (null: share it) and the clip it applies to
-    // (the user can switch clips in the editor).
-    internal sealed record ExportChoice(ClipEdit Edit, string? SavePath, string? Clip = null);
+    // (the user can switch clips in the editor). Copy: put a small MP4 on the clipboard instead.
+    internal sealed record ExportChoice(ClipEdit Edit, string? SavePath, string? Clip = null, bool Copy = false);
     // Replaces the export editor in tests: gets the starting clip, returns the choice or null when cancelled.
     internal Func<string?, ExportChoice?>? EditClip { get; set; }
     ShareEditorForm? editor;
-    // The editor trims the clip and picks its audio, then the clip is shared or saved as an MP4. A clip chosen
+    // The editor trims the clip and picks its audio, then the clip is shared, copied or saved as an MP4. A clip chosen
     // while the editor is open replaces the one in it.
     void Export(string? clip)
     {
@@ -164,7 +181,7 @@ public sealed class TrayAppContext : ApplicationContext
             {
                 try
                 {
-                    choice = editor.ShowDialog() == DialogResult.OK && editor.Edit is { } edit && editor.Clip is { } picked ? new(edit, editor.SavePath, picked) : null;
+                    choice = editor.ShowDialog() == DialogResult.OK && editor.Edit is { } edit && editor.Clip is { } picked ? new(edit, editor.SavePath, picked, editor.CopyRequested) : null;
                     if (editor.Media is { } media) { duration = media.Duration; defaultTrack = ClipAudio.DefaultTrack(media.AudioTracks); }
                 }
                 finally { editor = null; }
@@ -172,8 +189,9 @@ public sealed class TrayAppContext : ApplicationContext
         }
         if (choice?.Clip is not { } exported) return;
         if (choice.SavePath != null) { _ = SaveEdited(exported, choice.Edit, choice.SavePath); return; }
-        // Untouched clips are shared unchanged (all tracks, no trim pass).
-        _ = ShareClip(exported, choice.Edit.ChangesClip(duration, defaultTrack) ? choice.Edit : null);
+        // Untouched clips are shared or copied unchanged (all tracks, no trim pass).
+        var changes = choice.Edit.ChangesClip(duration, defaultTrack) ? choice.Edit : null;
+        _ = choice.Copy ? CopyClip(exported, changes) : ShareClip(exported, changes);
     }
     // Writes the edited clip (lossless) and remembers the folder for the next export.
     async Task SaveEdited(string clip, ClipEdit edit, string path)

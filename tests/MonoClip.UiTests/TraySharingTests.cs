@@ -126,6 +126,7 @@ internal static class TraySharingTests
         Equal("Quick share last clip (15 min)", share.Text);
         var edit = MenuItem(ctx, "Export clip");
         if (!edit.Available || items.IndexOf(edit) != items.IndexOf(share) + 1) throw new Exception("editor item missing or misplaced");
+        if (items.IndexOf(MenuItem(ctx, "Copy clip")) != items.IndexOf(edit) + 1) throw new Exception("copy item not below export");
         if (items.IndexOf(share) < 1 || items[^1].Text != "Exit") throw new Exception("share item misplaced");
 
         share.PerformClick();
@@ -192,6 +193,17 @@ internal static class TraySharingTests
         // The save runs Media Foundation on a worker thread; its first start on a fresh CI runner can take seconds.
         PumpUntil(() => played.Count > 0, 30000);
         Equal<string?>(null, sharer.SharedClip);
+        Equal("Error", string.Join(",", played));
+
+        // Copy neither shares nor saves (this fake clip cannot be read, so it reports an error).
+        played.Clear();
+        string? copiedFile = null;
+        ctx.CopyFile = f => copiedFile = f;
+        answer = new(trim, null, Copy: true);
+        edit.PerformClick();
+        PumpUntil(() => played.Count > 0, 30000);
+        Equal<string?>(null, sharer.SharedClip);
+        Equal<string?>(null, copiedFile);
         Equal("Error", string.Join(",", played));
 
         // Dropped and picked files go through the editor too, after the usual checks.

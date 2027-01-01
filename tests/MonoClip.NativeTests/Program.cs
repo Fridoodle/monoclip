@@ -4,6 +4,38 @@ class Program {
 [STAThread] static int Main(string[] args) {
 Console.OutputEncoding = System.Text.Encoding.UTF8; Console.InputEncoding = System.Text.Encoding.UTF8;
 try {
+    if(args.Contains("--save-profile")) {
+        // Diagnostics: what one clip save costs. Desktop capture (no audio) into a temporary folder; reports the time
+        // to the saved event, the OBS mux process (lifetime, CPU, bytes written) and lost frames around the save.
+        int at=Array.IndexOf(args,"--save-profile");int seconds=args.Length>at+1&&int.TryParse(args[at+1],out var n)?n:30;
+        var quality=args.Contains("--quality")?MonoClip.Core.QualityPreset.Quality:MonoClip.Core.QualityPreset.Balanced;
+        var dir=Path.Combine(Path.GetTempPath(),"MonoClip-profile-"+Guid.NewGuid());
+        try {
+            using var engine=new ClipEngine();MonoClip.Core.ClipRecord? clip=null;engine.ClipSaved+=(_,e)=>clip=e.Clip;
+            var s=new MonoClip.Core.AppSettings{ClipSeconds=seconds,Width=1920,Height=1080,Fps=60,Quality=quality,DesktopAudio=false,Microphone=false,ClipsDirectory=dir};
+            engine.Start(s);Console.WriteLine($"INFO {engine.EncoderName}, {seconds} s at 1080p60 {quality}, {MonoClip.Core.CapturePolicy.BitrateKbps(s)/1000.0:0.#} Mbit/s, RAM buffer up to {MonoClip.Core.CapturePolicy.BufferMegabytes(s)} MB");
+            void Pump(double secs){var w=System.Diagnostics.Stopwatch.StartNew();while(w.Elapsed.TotalSeconds<secs){Application.DoEvents();Thread.Sleep(5);}}
+            Pump(seconds+3);
+            uint lag0=obs_get_lagged_frames(),tot0=obs_get_total_frames();int drop0=engine.DroppedFrames,enc0=engine.TotalFrames;Pump(3);
+            uint lagIdle=obs_get_lagged_frames()-lag0,totIdle=obs_get_total_frames()-tot0;int dropIdle=engine.DroppedFrames-drop0;
+            uint lag1=obs_get_lagged_frames(),tot1=obs_get_total_frames();int drop1=engine.DroppedFrames;
+            var known=System.Diagnostics.Process.GetProcessesByName("obs-ffmpeg-mux").Select(p=>p.Id).ToHashSet();
+            var clock=System.Diagnostics.Stopwatch.StartNew();engine.SaveClip();
+            System.Diagnostics.Process? mux=null;TimeSpan muxCpu=TimeSpan.Zero;ulong muxWritten=0;double muxSeen=-1,muxGone=-1,maxGap=0;var last=clock.Elapsed;
+            while(clip==null&&clock.Elapsed.TotalSeconds<60){
+                Application.DoEvents();Thread.Sleep(2);var now=clock.Elapsed;maxGap=Math.Max(maxGap,(now-last).TotalMilliseconds);last=now;
+                if(mux==null){mux=System.Diagnostics.Process.GetProcessesByName("obs-ffmpeg-mux").FirstOrDefault(p=>!known.Contains(p.Id));if(mux!=null)muxSeen=now.TotalMilliseconds;}
+                if(mux!=null&&muxGone<0){try{mux.Refresh();if(mux.HasExited)muxGone=now.TotalMilliseconds;else{muxCpu=mux.TotalProcessorTime;if(GetProcessIoCounters(mux.Handle,out var io))muxWritten=io.WriteTransferCount;}}catch(Exception){muxGone=now.TotalMilliseconds;}}
+            }
+            var saved=clock.Elapsed.TotalMilliseconds;Pump(Math.Max(0,3-clock.Elapsed.TotalSeconds));
+            uint lagSave=obs_get_lagged_frames()-lag1,totSave=obs_get_total_frames()-tot1;int dropSave=engine.DroppedFrames-drop1;
+            if(clip==null)throw new Exception("clip was not saved within 60 s");
+            long size=new FileInfo(clip.Path).Length;double muxLife=muxGone>0&&muxSeen>=0?muxGone-muxSeen:double.NaN;
+            Console.WriteLine($"INFO save: saved event after {saved:0} ms; mux process seen at {muxSeen:0} ms, lived {muxLife:0} ms, CPU {muxCpu.TotalMilliseconds:0} ms, wrote {muxWritten/1048576.0:0.0} MB (file {size/1048576.0:0.0} MB, {size/1048576.0/(muxLife/1000):0} MB/s)");
+            Console.WriteLine($"INFO frames: idle 3 s lagged {lagIdle}/{totIdle}, dropped {dropIdle}; around the save (3 s) lagged {lagSave}/{totSave}, dropped {dropSave}; longest UI pause {maxGap:0} ms");
+            engine.Stop();return 0;
+        } finally { try{if(Directory.Exists(dir))Directory.Delete(dir,true);}catch(IOException){} }
+    }
     if(args.Contains("--profile")) {
         // Diagnostics: runs the real engine (desktop capture) in a few configurations and reports CPU per named thread
         // (libobs names its threads) and memory, after a warm-up. Optional: --profile <seconds per variant>.
@@ -68,6 +100,7 @@ try {
             if(media.AudioTracks.Count!=3)throw new Exception("expected 3 audio tracks");
             var remuxed=Path.Combine(dir,"clip.mp4");MonoClip.Windows.Share.ClipRemux.ToFastStartMp4(mkv,remuxed);
             {var embed=Path.Combine(dir,"embed.mp4");MonoClip.Windows.Share.ClipEmbedCopy.Create(remuxed,embed,TimeSpan.FromSeconds(6),MonoClip.Core.SharePolicy.MinEmbedBytes);var tone=Path.Combine(dir,"e.raw");Run("ffmpeg",$"-v error -y -i \"{embed}\" -map 0:a:0 -ac 1 -ar 48000 -f s16le \"{tone}\"");var pcm=File.ReadAllBytes(tone);int c=0;for(int k=2;k+1<pcm.Length;k+=2)if(BitConverter.ToInt16(pcm,k-2)<0&&BitConverter.ToInt16(pcm,k)>=0)c++;double hz=c/(pcm.Length/2/48000.0);if(Math.Abs(hz-440)>40)throw new Exception($"embed copy plays {hz:0} Hz, not the playback mix");Console.WriteLine($"PASS embed copy keeps the playback mix ({hz:0} Hz)");}
+            {var copy=MonoClip.Windows.Share.ClipCopy.Create(mkv,null,Path.Combine(dir,"copy"));if(new FileInfo(copy).Length>MonoClip.Windows.Share.ClipCopy.MaxBytes)throw new Exception("copy over 20 MB");Console.WriteLine($"PASS copy of a small clip ({new FileInfo(copy).Length} bytes)");copy=MonoClip.Windows.Share.ClipCopy.Create(mkv,null,Path.Combine(dir,"copy"),1_500_000);if(new FileInfo(copy).Length>1_500_000)throw new Exception("compressed copy over the limit");Console.WriteLine($"PASS copy of a large clip is compressed ({new FileInfo(copy).Length} bytes)");}
             var mp4Tracks=MonoClip.Windows.Share.ClipTrim.Probe(remuxed).AudioTracks;Console.WriteLine("INFO mp4 tracks as Windows lists them: "+string.Join(" | ",mp4Tracks.Select(n=>n??"-")));
             // Tracks are picked by name (Windows lists MP4 audio tracks in another order than the file).
             foreach(var (input,label,track,tone,name) in new[]{(mkv,"mkv",MonoClip.Core.ClipAudio.Choose(media.AudioTracks,false,true),880,"microphone"),(remuxed,"remuxed mp4",MonoClip.Core.ClipAudio.Choose(mp4Tracks,true,false),660,"desktop")}){
@@ -307,6 +340,10 @@ try {
 // (mix 440 Hz, desktop 660 Hz, microphone 880 Hz) to tell them apart.
 static void TestClip(string mkv)=>Run("ffmpeg",$"-v error -f lavfi -i testsrc2=s=1280x720:r=30:d=6 -f lavfi -i sine=440:d=6 -f lavfi -i sine=660:d=6 -f lavfi -i sine=880:d=6 -map 0 -map 1 -map 2 -map 3 -c:v libx264 -g 30 -bf 0 -c:a aac -metadata:s:a:0 title=\"Playback mix\" -metadata:s:a:1 title=Desktop -metadata:s:a:2 title=Microphone \"{mkv}\"");
 [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("obs.dll", CallingConvention = CallingConvention.Cdecl)] static extern uint obs_get_lagged_frames();
+[DllImport("obs.dll", CallingConvention = CallingConvention.Cdecl)] static extern uint obs_get_total_frames();
+[StructLayout(LayoutKind.Sequential)] struct IoCounters { public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount; }
+[DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(IntPtr process, out IoCounters counters);
 [DllImport("kernel32.dll")] static extern IntPtr OpenThread(int access, bool inherit, int id);
 [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetThreadDescription(IntPtr thread, out IntPtr name);

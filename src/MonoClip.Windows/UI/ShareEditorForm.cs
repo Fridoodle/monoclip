@@ -2,8 +2,8 @@ using MonoClip.Core;
 using MonoClip.Windows.Share;
 namespace MonoClip.Windows.UI;
 
-// The "Export clip" window: watch a clip, trim its start and end, choose the audio, then share it or save it as
-// an MP4. "Choose clip…" or dropping a file on the window switches to another clip. Space plays and pauses,
+// The "Export clip" window: watch a clip, trim its start and end, choose the audio, then save it as an MP4,
+// copy a small one for Discord or share it. "Choose clip…" or dropping a file on the window switches to another clip. Space plays and pauses,
 // Enter shares, Esc cancels. Trimming is lossless, so the start can move back to the previous keyframe.
 internal sealed class ShareEditorForm : Form
 {
@@ -14,7 +14,7 @@ internal sealed class ShareEditorForm : Form
     readonly Label empty = new() { Text = "Choose a clip or drop one here.", ForeColor = Color.FromArgb(160, 160, 160), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
     readonly TrimBar bar = new() { Dock = DockStyle.Fill };
     readonly Label times = new() { AutoSize = true, Anchor = AnchorStyles.Left }, note = new() { AutoSize = true };
-    readonly Button play = new MonoButton(), share = new MonoButton(), save = new MonoButton(), cancel = new MonoButton(), choose = new MonoButton();
+    readonly Button play = new MonoButton(), share = new MonoButton(), save = new MonoButton(), copy = new MonoButton(), choose = new MonoButton();
     readonly CheckBox desktop = new(), microphone = new();
     readonly FlowLayoutPanel audio = new() { AutoSize = true, WrapContents = true };
     readonly System.Windows.Forms.Timer clock = new() { Interval = 40 };
@@ -22,10 +22,11 @@ internal sealed class ShareEditorForm : Form
     // The clip in the editor (null until one is opened) and what Media Foundation reported about it.
     public string? Clip { get; private set; }
     public ClipTrim.Media? Media { get; private set; }
-    // The chosen edit after the user pressed Share or Save; null when cancelled.
+    // The chosen edit after the user pressed Share, Copy or Save; null when cancelled.
     public ClipEdit? Edit { get; private set; }
-    // Where to save the edited clip; null when it is to be shared.
+    // Where to save the edited clip; null when it is to be shared or copied.
     public string? SavePath { get; private set; }
+    public bool CopyRequested { get; private set; }
 
     // titleOf names a clip for the window title ("Valorant clip"); probe reads a clip (tests replace it).
     public ShareEditorForm(string? clip, string clipsFolder, string exportFolder, Func<string, string> titleOf, Func<string, ClipTrim.Media>? probe = null, bool preview = true)
@@ -54,10 +55,11 @@ internal sealed class ShareEditorForm : Form
         Style(choose, "Choose clip…"); choose.Margin = Padding.Empty; choose.Click += (_, _) => ChooseClip(); footer.Controls.Add(choose, 0, 0);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
         Style(share, "Share"); share.BackColor = White; share.ForeColor = Black; share.Click += (_, _) => Finish(null); actions.Controls.Add(share);
+        // Right to left: reads Save, Copy, Share.
+        Style(copy, "Copy"); copy.Click += (_, _) => { CopyRequested = true; Finish(null); }; actions.Controls.Add(copy);
         Style(save, "Save…"); save.Click += (_, _) => ChooseFile(); actions.Controls.Add(save);
-        Style(cancel, "Cancel"); cancel.DialogResult = DialogResult.Cancel; actions.Controls.Add(cancel);
         footer.Controls.Add(actions, 1, 0); layout.Controls.Add(footer, 0, 5);
-        Controls.Add(layout); AcceptButton = share; CancelButton = cancel;
+        Controls.Add(layout); AcceptButton = share;
 
         bar.RangeChanged += isStart => { Pause(); var at = isStart ? bar.Start : bar.End - TimeSpan.FromMilliseconds(40); bar.Playhead = at; SeekPlayer(at); UpdateTimes(); };
         bar.Seek += SeekPlayer;
@@ -91,14 +93,14 @@ internal sealed class ShareEditorForm : Form
             if (split) { microphone.Text = "Microphone"; audio.Controls.Add(microphone); }
         }
         loading = false;
-        bar.Duration = media.Duration; bar.Enabled = play.Enabled = share.Enabled = save.Enabled = true; empty.Visible = false;
+        bar.Duration = media.Duration; bar.Enabled = play.Enabled = share.Enabled = save.Enabled = copy.Enabled = true; empty.Visible = false;
         note.Text = LosslessNote; UpdateTimes();
         if (IsHandleCreated && Visible) StartPreview();
         return true;
     }
     void ShowEmpty()
     {
-        empty.Visible = true; bar.Enabled = play.Enabled = share.Enabled = save.Enabled = false; times.Text = "";
+        empty.Visible = true; bar.Enabled = play.Enabled = share.Enabled = save.Enabled = copy.Enabled = false; times.Text = "";
         if (string.IsNullOrEmpty(note.Text)) note.Text = "Drop an MKV or MP4 here, or use Choose clip…";
     }
     void ChooseClip()
@@ -180,6 +182,7 @@ internal sealed class ShareEditorForm : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Space) { TogglePlay(); return true; }
+        if (keyData == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
     void ChooseFile()
